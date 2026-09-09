@@ -4,7 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../api";
 import { AppearanceGraph } from "../components/AppearanceGraph";
 import { TextPrompt } from "../components/TextPrompt";
-import { CategoryPicker } from "../components/CategoryPicker";
+import { MultiSelectModal } from "../components/MultiSelectModal";
 import { InsertReferenceModal } from "../components/InsertReferenceModal";
 import { TodoPanel } from "../components/TodoPanel";
 import { WikiImage } from "../components/WikiImage";
@@ -13,8 +13,10 @@ import { useWikiLinkClicks } from "../wikiLinks";
 import { onProjectDataChanged } from "../projectEvents";
 import {
   allWikiEntries,
+  buildInitialWikiBody,
+  contentWikiEntries,
+  entriesForKind,
   findCategoryByName,
-  historyPlaceholder,
   kindLabel,
   kindPlural,
   kindSupportsAliases,
@@ -22,7 +24,6 @@ import {
   normalizeCategoryPath,
   pagesInCategory,
   primaryBodyLabel,
-  primaryBodyPlaceholder,
   subcategoriesOf,
   type AppearanceNode,
   type TodoTargetKind,
@@ -36,11 +37,15 @@ function CategoryMembersSection({
   members,
   subcategories,
   emptyHint,
+  onAddPages,
+  onRemovePage,
 }: {
   projectId: string;
   members: WikiEntry[];
   subcategories: WikiEntry[];
   emptyHint: string;
+  onAddPages?: () => void;
+  onRemovePage?: (entry: WikiEntry) => void;
 }) {
   return (
     <section className="wiki-category-members">
@@ -58,7 +63,14 @@ function CategoryMembersSection({
           </ul>
         </>
       )}
-      <h2>Pages in this category</h2>
+      <div className="wiki-member-head">
+        <h2>Pages in this category</h2>
+        {onAddPages && (
+          <button type="button" className="btn ghost small" onClick={onAddPages}>
+            Add pages
+          </button>
+        )}
+      </div>
       {members.length === 0 ? (
         <p className="muted">{emptyHint}</p>
       ) : (
@@ -69,6 +81,16 @@ function CategoryMembersSection({
                 {m.name}
               </Link>
               <span className="muted small"> ({kindLabel(m.kind)})</span>
+              {onRemovePage && (
+                <button
+                  type="button"
+                  className="btn ghost small danger wiki-member-remove"
+                  onClick={() => onRemovePage(m)}
+                  title={`Remove ${m.name} from this category`}
+                >
+                  ×
+                </button>
+              )}
             </li>
           ))}
         </ul>
@@ -93,9 +115,11 @@ export function WikiPage() {
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const [mode, setMode] = useState<"edit" | "preview">("preview");
   const [categoryPromptOpen, setCategoryPromptOpen] = useState(false);
+  const [seePromptOpen, setSeePromptOpen] = useState(false);
+  const [addPagesOpen, setAddPagesOpen] = useState(false);
   const [aliasPromptOpen, setAliasPromptOpen] = useState(false);
   const [refInsertField, setRefInsertField] = useState<
-    "appearance_and_character" | "history" | "trivia" | null
+    "body" | "trivia" | null
   >(null);
   const [wiki, setWiki] = useState<WikiBundle | null>(null);
   const onWikiLinkClick = useWikiLinkClicks();
@@ -104,7 +128,6 @@ export function WikiPage() {
   const dirtyRef = useRef(false);
   const savingRef = useRef(false);
   const bodyTextareaRef = useRef<HTMLTextAreaElement>(null);
-  const historyTextareaRef = useRef<HTMLTextAreaElement>(null);
   const triviaTextareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -122,13 +145,24 @@ export function WikiPage() {
       api.getProject(projectId),
     ]);
     setEntry(e);
+    const legacyPrimary = e.appearance_and_character || e.appearance || "";
+    const legacyHistory =
+      e.history || e.character_history || e.description || "";
+    const body =
+      e.body && e.body.trim()
+        ? e.body
+        : wikiKind === "category"
+          ? e.body || ""
+          : buildInitialWikiBody(wikiKind, legacyPrimary, legacyHistory);
     setDraft({
       ...e,
       aliases: e.aliases || [],
       categories: e.categories || [],
-      appearance_and_character:
-        e.appearance_and_character || e.appearance || "",
-      history: e.history || e.character_history || e.description || "",
+      see_categories: e.see_categories || [],
+      body,
+      // Superseded by `body`; overridden on next save.
+      appearance_and_character: "",
+      history: "",
       trivia: e.trivia || "",
     });
     setAppearances(apps);
@@ -247,40 +281,87 @@ export function WikiPage() {
     return leaf;
   }
 
-  async function addCategory(raw: string) {
-    if (!draft || !raw.trim()) return;
+  /** Create (or resolve) a category and return its leaf name, or null. */
+  async function createCategory(raw: string): Promise<string | null> {
+    if (!draft || !raw.trim()) return null;
     try {
       const value = await ensureCategoryChain(raw);
-      if (!value) {
-        setCategoryPromptOpen(false);
-        return;
-      }
-      const cats = draft.categories || [];
-      if (cats.some((c) => c.toLowerCase() === value.toLowerCase())) {
-        setCategoryPromptOpen(false);
-        return;
-      }
+      if (!value) return null;
       if (
         wikiKind === "category" &&
         value.toLowerCase() === draft.name.trim().toLowerCase()
       ) {
-        setCategoryPromptOpen(false);
-        return;
+        return null;
       }
       if (
         wikiKind === "category" &&
         wiki &&
         isCategoryAncestor(wiki, draft.name, value)
       ) {
-        setCategoryPromptOpen(false);
-        return;
+        return null;
       }
-      patch({ categories: [...cats, value] });
+      return value;
+    } catch (err) {
+      console.error(err);
+      window.alert(String(err));
+      return null;
+    }
+  }
+
+  function applyCategories(values: string[]) {
+    patch({ categories: values });
+    setCategoryPromptOpen(false);
+  }
+
+  function applySeeCategories(values: string[]) {
+    patch({ see_categories: values });
+    setSeePromptOpen(false);
+  }
+
+  /** Sync this category's page membership to the chosen page keys. */
+  async function applyCategoryPages(pageKeys: string[]) {
+    setAddPagesOpen(false);
+    if (!wiki || !draft) return;
+    const catName = draft.name;
+    const catKey = normalizeCategoryPath(catName).toLowerCase();
+    if (!catKey) return;
+    const wanted = new Set(pageKeys);
+    try {
+      for (const page of contentWikiEntries(wiki)) {
+        const key = `${page.kind}:${page.id}`;
+        const cats = page.categories || [];
+        const isMember = cats.some(
+          (c) => normalizeCategoryPath(c).toLowerCase() === catKey,
+        );
+        const shouldBeMember = wanted.has(key);
+        if (isMember === shouldBeMember) continue;
+        const nextCats = shouldBeMember
+          ? [...cats, catName]
+          : cats.filter((c) => normalizeCategoryPath(c).toLowerCase() !== catKey);
+        await api.updateWikiEntry(projectId, { ...page, categories: nextCats });
+      }
+      setWiki(await api.listWiki(projectId));
     } catch (err) {
       console.error(err);
       window.alert(String(err));
     }
-    setCategoryPromptOpen(false);
+  }
+
+  /** Drop this category from a single member page. */
+  async function removePageFromCategory(page: WikiEntry) {
+    if (!draft) return;
+    const catKey = normalizeCategoryPath(draft.name).toLowerCase();
+    if (!catKey) return;
+    const nextCats = (page.categories || []).filter(
+      (c) => normalizeCategoryPath(c).toLowerCase() !== catKey,
+    );
+    try {
+      await api.updateWikiEntry(projectId, { ...page, categories: nextCats });
+      setWiki(await api.listWiki(projectId));
+    } catch (err) {
+      console.error(err);
+      window.alert(String(err));
+    }
   }
 
   async function addAlias(alias: string) {
@@ -302,8 +383,7 @@ export function WikiPage() {
     if (!draft || !refInsertField) return;
     const field = refInsertField;
     const refMap = {
-      appearance_and_character: bodyTextareaRef,
-      history: historyTextareaRef,
+      body: bodyTextareaRef,
       trivia: triviaTextareaRef,
     } as const;
     const el = refMap[field].current;
@@ -364,6 +444,47 @@ export function WikiPage() {
       .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
   }, [wiki, draft?.categories, draft?.name, wikiKind]);
 
+  const categoryEditItems = useMemo(() => {
+    const names = [...(draft?.categories || []), ...availableCategories];
+    const seen = new Set<string>();
+    const items: { value: string; label: string }[] = [];
+    for (const name of names) {
+      const key = name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({ value: name, label: normalizeCategoryPath(name) || name });
+    }
+    return items.sort((a, b) =>
+      a.label.localeCompare(b.label, undefined, { sensitivity: "base" }),
+    );
+  }, [draft?.categories, availableCategories]);
+
+  const seeCategoryItems = useMemo(() => {
+    if (!wiki) return [];
+    const selfName = draft?.name?.trim().toLowerCase() || "";
+    return entriesForKind(wiki, "category")
+      .map((c) => c.name)
+      .filter((name) => !(wikiKind === "category" && name.toLowerCase() === selfName))
+      .map((name) => ({ value: name, label: normalizeCategoryPath(name) || name }))
+      .sort((a, b) =>
+        a.label.localeCompare(b.label, undefined, { sensitivity: "base" }),
+      );
+  }, [wiki, draft?.name, wikiKind]);
+
+  const categoryPageItems = useMemo(() => {
+    if (wikiKind !== "category" || !wiki) return [];
+    return contentWikiEntries(wiki).map((p) => ({
+      value: `${p.kind}:${p.id}`,
+      label: p.name,
+      hint: `(${kindLabel(p.kind)})`,
+    }));
+  }, [wiki, wikiKind]);
+
+  const categoryMemberKeys = useMemo(
+    () => categoryMembers.map((m) => `${m.kind}:${m.id}`),
+    [categoryMembers],
+  );
+
   const mdOpts = {
     showNotes: true as const,
     projectId,
@@ -409,12 +530,21 @@ export function WikiPage() {
 
   return (
     <div className={`page wiki-entry ${preview ? "wiki-preview" : "wiki-edit"}`}>
+      <button
+        type="button"
+        className="back-btn"
+        onClick={() => navigate(-1)}
+        aria-label="Go back"
+        title="Go back"
+      >
+        ←
+      </button>
       <nav className="crumbs">
         <Link to="/">Projects</Link>
         <span>/</span>
         <Link to={`/project/${projectId}`}>{projectName || "Project"}</Link>
         <span>/</span>
-        <Link to={`/project/${projectId}/wiki?kind=${wikiKind}`}>
+        <Link to={`/project/${projectId}/wiki/${wikiKind}`}>
           {kindPlural(wikiKind)}
         </Link>
         <span>/</span>
@@ -466,7 +596,7 @@ export function WikiPage() {
             onClick={async () => {
               if (!confirm(`Delete “${draft.name}”?`)) return;
               await api.deleteWikiEntry(projectId, wikiKind, entryId);
-              navigate(`/project/${projectId}/wiki?kind=${wikiKind}`);
+              navigate(`/project/${projectId}/wiki/${wikiKind}`);
             }}
           >
             Delete
@@ -498,6 +628,32 @@ export function WikiPage() {
                   {wikiKind === "event" && draft.date?.trim() && (
                     <p className="wiki-profile-dates muted">{draft.date}</p>
                   )}
+                  {wikiKind !== "category" &&
+                    (draft.see_categories || []).length > 0 && (
+                      <p className="wiki-see muted">
+                        <span className="wiki-see-label">see:</span>{" "}
+                        {(draft.see_categories || []).map((c, i) => {
+                          const cat = wiki
+                            ? findCategoryByName(wiki, c)
+                            : undefined;
+                          return (
+                            <span key={c}>
+                              {i > 0 && ", "}
+                              {cat ? (
+                                <Link
+                                  to={`/project/${projectId}/wiki/category/${cat.id}`}
+                                  className="wiki-see-link"
+                                >
+                                  {c}
+                                </Link>
+                              ) : (
+                                c
+                              )}
+                            </span>
+                          );
+                        })}
+                      </p>
+                    )}
                   {(draft.categories || []).length > 0 && (
                     <div className="tag-row compact">
                       {(draft.categories || []).map((c) => {
@@ -539,40 +695,26 @@ export function WikiPage() {
               members={categoryMembers}
               subcategories={categoryChildren}
               emptyHint="No pages in this category yet."
+              onAddPages={() => setAddPagesOpen(true)}
+              onRemovePage={(p) => void removePageFromCategory(p)}
             />
           )}
 
-          {draft.appearance_and_character.trim() && (
-            <section className="wiki-profile-section">
-              <h2>{primaryBodyLabel(wikiKind)}</h2>
-              <div
-                className="wiki-profile-body"
-                dangerouslySetInnerHTML={{
-                  __html: renderMarkdown(draft.appearance_and_character, mdOpts),
-                }}
-              />
-            </section>
-          )}
+          {wikiKind !== "category" &&
+            ((draft.body || "").trim() ? (
+              <section className="wiki-profile-section">
+                <div
+                  className="wiki-profile-body"
+                  dangerouslySetInnerHTML={{
+                    __html: renderMarkdown(draft.body || "", mdOpts),
+                  }}
+                />
+              </section>
+            ) : (
+              <p className="muted">No profile text yet.</p>
+            ))}
 
-          {draft.history.trim() && (
-            <section className="wiki-profile-section">
-              <h2>History</h2>
-              <div
-                className="wiki-profile-body"
-                dangerouslySetInnerHTML={{
-                  __html: renderMarkdown(draft.history, mdOpts),
-                }}
-              />
-            </section>
-          )}
-
-          {!draft.appearance_and_character.trim() &&
-            !draft.history.trim() &&
-            wikiKind !== "category" && (
-            <p className="muted">No profile text yet.</p>
-          )}
-
-          {draft.images.length > 0 && (
+          {wikiKind !== "category" && draft.images.length > 0 && (
             <section className="wiki-profile-section">
               <h2>Images</h2>
               <div className="image-gallery">
@@ -681,9 +823,40 @@ export function WikiPage() {
                         className="btn ghost small"
                         onClick={() => setCategoryPromptOpen(true)}
                       >
-                        Add category
+                        Edit categories
                       </button>
                     </div>
+                  {wikiKind !== "category" && (
+                    <div className="wiki-tags-inline">
+                      <span className="wiki-meta-label">See also</span>
+                      <div className="tag-row compact">
+                        {(draft.see_categories || []).map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            className="tag removable"
+                            onClick={() =>
+                              patch({
+                                see_categories: (
+                                  draft.see_categories || []
+                                ).filter((x) => x !== c),
+                              })
+                            }
+                            title="Remove cross-reference"
+                          >
+                            see: {c} ×
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        className="btn ghost small"
+                        onClick={() => setSeePromptOpen(true)}
+                      >
+                        Edit “see” categories
+                      </button>
+                    </div>
+                  )}
                 </div>
                 {showAliases && (
                   <div className="wiki-aliases compact">
@@ -730,19 +903,23 @@ export function WikiPage() {
               members={categoryMembers}
               subcategories={categoryChildren}
               emptyHint="No pages yet. Assign this category on character, place, and other wiki pages."
+              onAddPages={() => setAddPagesOpen(true)}
+              onRemovePage={(p) => void removePageFromCategory(p)}
             />
           )}
 
-          <TodoPanel
-            projectId={projectId}
-            compact
-            title="Todos"
-            filter={{
-              kind: wikiKind as TodoTargetKind,
-              id: entryId,
-              label: draft.name,
-            }}
-          />
+          {wikiKind !== "category" && (
+            <TodoPanel
+              projectId={projectId}
+              compact
+              title="Todos"
+              filter={{
+                kind: wikiKind as TodoTargetKind,
+                id: entryId,
+                label: draft.name,
+              }}
+            />
+          )}
 
           {wikiKind === "event" && (
             <label className="block-label">
@@ -755,50 +932,30 @@ export function WikiPage() {
             </label>
           )}
 
-          <label className="block-label">
-            <span className="block-label-head">
-              <span>{primaryBodyLabel(wikiKind)}</span>
-              <button
-                type="button"
-                className="btn ghost small"
-                onClick={() => setRefInsertField("appearance_and_character")}
-              >
-                Insert reference
-              </button>
-            </span>
-            <textarea
-              ref={bodyTextareaRef}
-              rows={8}
-              className="plan-textarea"
-              value={draft.appearance_and_character}
-              onChange={(e) =>
-                patch({ appearance_and_character: e.target.value })
-              }
-              placeholder={primaryBodyPlaceholder(wikiKind)}
-            />
-          </label>
+          {wikiKind !== "category" && (
+            <label className="block-label">
+              <span className="block-label-head">
+                <span>Profile</span>
+                <button
+                  type="button"
+                  className="btn ghost small"
+                  onClick={() => setRefInsertField("body")}
+                >
+                  Insert reference
+                </button>
+              </span>
+              <textarea
+                ref={bodyTextareaRef}
+                rows={20}
+                className="plan-textarea"
+                value={draft.body || ""}
+                onChange={(e) => patch({ body: e.target.value })}
+                placeholder={`## ${primaryBodyLabel(wikiKind)}\n\nWrite freely with Markdown headers and subsections…`}
+              />
+            </label>
+          )}
 
-          <label className="block-label">
-            <span className="block-label-head">
-              <span>History</span>
-              <button
-                type="button"
-                className="btn ghost small"
-                onClick={() => setRefInsertField("history")}
-              >
-                Insert reference
-              </button>
-            </span>
-            <textarea
-              ref={historyTextareaRef}
-              rows={10}
-              className="plan-textarea"
-              value={draft.history}
-              onChange={(e) => patch({ history: e.target.value })}
-              placeholder={historyPlaceholder(wikiKind)}
-            />
-          </label>
-
+          {wikiKind !== "category" && (
           <section className="wiki-images-section">
             <div className="wiki-images-header">
               <h2>Images</h2>
@@ -855,6 +1012,7 @@ export function WikiPage() {
               </div>
             )}
           </section>
+          )}
 
           <label className="block-label">
             <span className="block-label-head">
@@ -917,11 +1075,37 @@ export function WikiPage() {
         onInsert={insertReference}
         onCancel={() => setRefInsertField(null)}
       />
-      <CategoryPicker
+      <MultiSelectModal
         open={categoryPromptOpen}
-        options={availableCategories}
-        onPick={(value) => void addCategory(value)}
+        title="Edit categories"
+        description="Choose the categories for this page, or create a new one."
+        items={categoryEditItems}
+        selected={draft?.categories || []}
+        emptyHint="No categories yet. Create one below."
+        onApply={applyCategories}
         onCancel={() => setCategoryPromptOpen(false)}
+        onCreate={createCategory}
+        createPlaceholder="New category…"
+      />
+      <MultiSelectModal
+        open={addPagesOpen}
+        title="Add pages to this category"
+        description="Check the pages that belong in this category."
+        items={categoryPageItems}
+        selected={categoryMemberKeys}
+        emptyHint="No wiki pages to add yet."
+        onApply={(keys) => void applyCategoryPages(keys)}
+        onCancel={() => setAddPagesOpen(false)}
+      />
+      <MultiSelectModal
+        open={seePromptOpen}
+        title="Edit “see” categories"
+        description="Reference categories in a “see:” subtitle line (does not add this page to them)."
+        items={seeCategoryItems}
+        selected={draft?.see_categories || []}
+        emptyHint="No categories exist yet."
+        onApply={applySeeCategories}
+        onCancel={() => setSeePromptOpen(false)}
       />
       <TextPrompt
         open={aliasPromptOpen}

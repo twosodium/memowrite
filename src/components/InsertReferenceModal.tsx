@@ -23,26 +23,32 @@ interface Props {
   onCancel: () => void;
 }
 
-function wikiSyntax(entry: WikiEntry, all: WikiEntry[]): string {
+/** Strip characters that would break the [[…|label]] syntax. */
+function cleanLabel(raw: string): string | undefined {
+  const label = raw.replace(/[[\]]/g, "").replace(/\s+/g, " ").trim();
+  return label || undefined;
+}
+
+function wikiSyntax(entry: WikiEntry, all: WikiEntry[], label?: string): string {
   const name = entry.name.trim();
   const sameName = all.filter(
     (e) => e.name.trim().toLowerCase() === name.toLowerCase(),
   );
-  if (sameName.length > 1) {
-    return `[[${entry.kind}:${name}]]`;
-  }
-  return `[[${name}]]`;
+  const target = sameName.length > 1 ? `${entry.kind}:${name}` : name;
+  return `[[${target}${label ? `|${label}` : ""}]]`;
 }
 
 function chapterSyntax(
   ch: Pick<ChapterMeta, "id" | "title" | "order" | "numbered">,
   numbers: Map<string, number | null>,
+  label?: string,
 ): string {
   const num = numbers.get(ch.id);
-  if (num != null && isChapterNumbered(ch)) {
-    return `[[chapter:${num}]]`;
-  }
-  return `[[chapter:${ch.title.trim()}]]`;
+  const target =
+    num != null && isChapterNumbered(ch)
+      ? `chapter:${num}`
+      : `chapter:${ch.title.trim()}`;
+  return `[[${target}${label ? `|${label}` : ""}]]`;
 }
 
 function matchesQuery(haystack: string, query: string): boolean {
@@ -61,6 +67,7 @@ export function InsertReferenceModal({
   const [step, setStep] = useState<"kind" | "search">("kind");
   const [refKind, setRefKind] = useState<RefKind | null>(null);
   const [query, setQuery] = useState("");
+  const [display, setDisplay] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -68,6 +75,7 @@ export function InsertReferenceModal({
     setStep("kind");
     setRefKind(null);
     setQuery("");
+    setDisplay("");
   }, [open]);
 
   useEffect(() => {
@@ -116,17 +124,18 @@ export function InsertReferenceModal({
   function chooseKind(kind: RefKind) {
     setRefKind(kind);
     setQuery("");
+    setDisplay("");
     setStep("search");
   }
 
   function pickWiki(entry: WikiEntry) {
-    onInsert(wikiSyntax(entry, wikiEntries));
+    onInsert(wikiSyntax(entry, wikiEntries, cleanLabel(display)));
   }
 
   function pickChapter(
     ch: Pick<ChapterMeta, "id" | "title" | "order" | "numbered">,
   ) {
-    onInsert(chapterSyntax(ch, chapterNumbers));
+    onInsert(chapterSyntax(ch, chapterNumbers, cleanLabel(display)));
   }
 
   return (
@@ -181,6 +190,7 @@ export function InsertReferenceModal({
                   setStep("kind");
                   setRefKind(null);
                   setQuery("");
+                  setDisplay("");
                 }}
               >
                 ← Back
@@ -199,6 +209,16 @@ export function InsertReferenceModal({
                   : "Search chapters…"
               }
             />
+            <input
+              value={display}
+              onChange={(e) => setDisplay(e.target.value)}
+              placeholder="Display text (optional)…"
+              aria-label="Display text"
+            />
+            <p className="muted small">
+              Leave blank to show the page title. Otherwise the link shows this
+              text instead.
+            </p>
             <ul className="insert-ref-results" role="listbox">
               {refKind === "wiki" &&
                 (wikiResults.length === 0 ? (

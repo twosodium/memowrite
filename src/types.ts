@@ -103,12 +103,16 @@ export interface WikiEntry {
   description?: string;
   appearance_and_character: string;
   history: string;
+  /** Unified Markdown profile body (supersedes appearance_and_character + history). */
+  body?: string;
   trivia?: string;
   /** @deprecated */
   appearance?: string;
   /** @deprecated */
   character_history?: string;
   categories: string[];
+  /** Categories referenced via a "see:" subtitle link (not membership). */
+  see_categories?: string[];
   images: string[];
   profile_image: string | null;
   born?: string | null;
@@ -296,11 +300,35 @@ export function primaryBodyLabel(kind: WikiKind): string {
     kind === "place" ||
     kind === "item" ||
     kind === "category" ||
-    kind === "concept"
+    kind === "concept" ||
+    kind === "event"
   ) {
     return "Description";
   }
   return "Appearance and character";
+}
+
+/**
+ * Build the initial unified Markdown body from the legacy primary/history
+ * fields, prefilling `## ` section headers so users can restructure freely.
+ */
+export function buildInitialWikiBody(
+  kind: WikiKind,
+  primaryText: string,
+  historyText: string,
+): string {
+  const primary = primaryText.trim();
+  const history = historyText.trim();
+  const includeHistory =
+    history.length > 0 || (kind !== "event" && kind !== "category");
+
+  const blocks: string[] = [`## ${primaryBodyLabel(kind)}`];
+  if (primary) blocks.push(primary);
+  if (includeHistory) {
+    blocks.push("## History");
+    if (history) blocks.push(history);
+  }
+  return blocks.join("\n\n") + "\n";
 }
 
 export function primaryBodyPlaceholder(kind: WikiKind): string {

@@ -7,21 +7,18 @@ import {
   WikiSearchBar,
   entryMatchesCategoryFilter,
 } from "../components/WikiSearchBar";
-import {
-  buildWikiGroups,
-  filterWikiGroups,
-  kindBadgeClass,
-  type WikiGroup,
-  type WikiSubgroup,
-} from "../wikiGrouping";
+import { kindBadgeClass } from "../wikiGrouping";
 import {
   WIKI_KINDS,
+  allWikiEntries,
   entriesForKind,
   kindLabel,
   type WikiBundle,
   type WikiEntry,
   type WikiKind,
 } from "../types";
+import { entryMatchesWikiQuery } from "../wikiQuery";
+import { groupEntriesAlphabetically } from "./WikiKindIndexPage";
 
 function EntryCard({
   projectId,
@@ -54,121 +51,8 @@ function EntryCard({
             </span>
           ))}
         </div>
-        {(entry.appearance_and_character ||
-          entry.history ||
-          entry.appearance ||
-          entry.character_history ||
-          entry.description) && (
-          <p className="muted small clamp">
-            {entry.appearance_and_character ||
-              entry.history ||
-              entry.appearance ||
-              entry.character_history ||
-              entry.description}
-          </p>
-        )}
       </div>
     </Link>
-  );
-}
-
-function SubgroupBlock({
-  projectId,
-  sub,
-  mode,
-  depth = 0,
-}: {
-  projectId: string;
-  sub: WikiSubgroup;
-  mode: "type" | "category";
-  depth?: number;
-}) {
-  return (
-    <div
-      className={`wiki-subgroup ${depth > 0 ? "nested" : ""}`}
-      style={depth > 0 ? { marginLeft: `${depth * 1.1}rem` } : undefined}
-    >
-      <h3 className="wiki-subgroup-title">
-        {mode === "type" || sub.key.startsWith("category:") ? (
-          <span className="tag" title={sub.key.replace(/^category:/, "")}>
-            {sub.label}
-          </span>
-        ) : (
-          <span className={kindBadgeClass(sub.key.replace("type:", ""))}>
-            {sub.label}
-          </span>
-        )}
-      </h3>
-      {sub.entries.length > 0 && (
-        <ul className="wiki-grid">
-          {sub.entries.map((e) => (
-            <li key={e.id}>
-              <EntryCard projectId={projectId} entry={e} />
-            </li>
-          ))}
-        </ul>
-      )}
-      {sub.children.map((child) => (
-        <SubgroupBlock
-          key={child.key}
-          projectId={projectId}
-          sub={child}
-          mode={mode}
-          depth={depth + 1}
-        />
-      ))}
-    </div>
-  );
-}
-
-function TagGroupBlock({
-  projectId,
-  group,
-  depth = 0,
-}: {
-  projectId: string;
-  group: WikiGroup;
-  depth?: number;
-}) {
-  const hasHeading = !!group.label;
-  return (
-    <section
-      className={`wiki-group-section ${depth > 0 ? "nested-tag" : ""}`}
-      style={depth > 0 ? { marginLeft: `${depth * 1.1}rem` } : undefined}
-    >
-      {hasHeading && (
-        <h2 className="wiki-group-title">
-          <span className="tag" title={group.key.replace(/^category:/, "")}>
-            {group.label}
-          </span>
-        </h2>
-      )}
-      {group.entries.length > 0 && (
-        <ul className="wiki-grid">
-          {group.entries.map((e) => (
-            <li key={e.id}>
-              <EntryCard projectId={projectId} entry={e} />
-            </li>
-          ))}
-        </ul>
-      )}
-      {group.subgroups.map((sub) => (
-        <SubgroupBlock
-          key={sub.key}
-          projectId={projectId}
-          sub={sub}
-          mode="category"
-        />
-      ))}
-      {group.children.map((child) => (
-        <TagGroupBlock
-          key={child.key}
-          projectId={projectId}
-          group={child}
-          depth={depth + 1}
-        />
-      ))}
-    </section>
   );
 }
 
@@ -177,10 +61,6 @@ export function WikiDirectoryPage() {
   const navigate = useNavigate();
   const {
     refreshExplorer,
-    wikiGroupMode,
-    setWikiGroupMode,
-    wikiSortMode,
-    setWikiSortMode,
     wikiQuery,
     setWikiQuery,
     wikiCategoryFilter,
@@ -209,29 +89,20 @@ export function WikiDirectoryPage() {
     return entriesForKind(wiki, "category").map((c) => c.name);
   }, [wiki, wikiCategoryOptions]);
 
-  const filteredWiki = useMemo(() => {
-    if (!wiki) return null;
-    if (wikiCategoryFilter.length === 0) return wiki;
-    const keep = (list: WikiEntry[]) =>
-      list.filter((e) => entryMatchesCategoryFilter(e, wikiCategoryFilter));
-    return {
-      characters: keep(wiki.characters),
-      places: keep(wiki.places),
-      events: keep(wiki.events),
-      concepts: keep(wiki.concepts),
-      themes: keep(wiki.themes),
-      items: keep(wiki.items),
-      categories: keep(wiki.categories),
-    } satisfies WikiBundle;
-  }, [wiki, wikiCategoryFilter]);
-
-  const groups = useMemo(() => {
-    if (!filteredWiki) return [];
-    return filterWikiGroups(
-      buildWikiGroups(filteredWiki, wikiGroupMode, wikiSortMode),
-      wikiQuery,
+  const entries = useMemo(() => {
+    if (!wiki) return [];
+    const q = wikiQuery.trim();
+    return allWikiEntries(wiki).filter(
+      (e) =>
+        entryMatchesCategoryFilter(e, wikiCategoryFilter) &&
+        (!q || entryMatchesWikiQuery(e, q)),
     );
-  }, [filteredWiki, wikiGroupMode, wikiSortMode, wikiQuery]);
+  }, [wiki, wikiQuery, wikiCategoryFilter]);
+
+  const sections = useMemo(
+    () => groupEntriesAlphabetically(entries),
+    [entries],
+  );
 
   async function onCreate(e: FormEvent) {
     e.preventDefault();
@@ -256,6 +127,15 @@ export function WikiDirectoryPage() {
 
   return (
     <div className="page wiki-dir">
+      <button
+        type="button"
+        className="back-btn"
+        onClick={() => navigate(-1)}
+        aria-label="Go back"
+        title="Go back"
+      >
+        ←
+      </button>
       <nav className="crumbs">
         <Link to="/">Projects</Link>
         <span>/</span>
@@ -282,40 +162,6 @@ export function WikiDirectoryPage() {
           >
             Add new entry
           </button>
-          <div className="wiki-mode-toggle large">
-            <button
-              type="button"
-              className={wikiGroupMode === "type" ? "active" : ""}
-              onClick={() => setWikiGroupMode("type")}
-            >
-              By type
-            </button>
-            <button
-              type="button"
-              className={wikiGroupMode === "category" ? "active" : ""}
-              onClick={() => setWikiGroupMode("category")}
-            >
-              By category
-            </button>
-          </div>
-          <div className="wiki-mode-toggle large">
-            <button
-              type="button"
-              className={wikiSortMode === "name" ? "active" : ""}
-              onClick={() => setWikiSortMode("name")}
-              title="Alphabetical by name"
-            >
-              A–Z name
-            </button>
-            <button
-              type="button"
-              className={wikiSortMode === "category" ? "active" : ""}
-              onClick={() => setWikiSortMode("category")}
-              title="Alphabetical by primary category"
-            >
-              A–Z category
-            </button>
-          </div>
         </div>
       </header>
 
@@ -328,53 +174,41 @@ export function WikiDirectoryPage() {
           onSelectedCategoriesChange={setWikiCategoryFilter}
           placeholder='Search… kind:character "house stark"'
         />
-        <p className="muted small wiki-mode-hint">
-          {wikiGroupMode === "type"
-            ? "Grouped by type; nest categories via the Categories field on a category page."
-            : "Grouped by category; empty nested categories still appear."}
-        </p>
       </div>
 
-      {groups.length === 0 && (
+      {sections.length === 0 ? (
         <p className="muted">
           {wikiQuery.trim() || wikiCategoryFilter.length > 0
             ? "No entries match that search."
             : "No wiki entries yet."}
         </p>
-      )}
-
-      {wikiGroupMode === "category"
-        ? groups.map((group) => (
-            <TagGroupBlock
-              key={group.key}
-              projectId={projectId}
-              group={group}
-            />
-          ))
-        : groups.map((group) => (
-            <section key={group.key} className="wiki-group-section">
-              {group.label && (
-                <h2 className="wiki-group-title">{group.label}</h2>
-              )}
-              {group.entries.length > 0 && (
-                <ul className="wiki-grid">
-                  {group.entries.map((e) => (
-                    <li key={e.id}>
-                      <EntryCard projectId={projectId} entry={e} />
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {group.subgroups.map((sub) => (
-                <SubgroupBlock
-                  key={sub.key}
-                  projectId={projectId}
-                  sub={sub}
-                  mode="type"
-                />
-              ))}
+      ) : (
+        <div className="wiki-alpha">
+          <nav className="wiki-alpha-jump" aria-label="Alphabet">
+            {sections.map((s) => (
+              <a key={s.letter} href={`#alpha-${s.letter}`}>
+                {s.letter}
+              </a>
+            ))}
+          </nav>
+          {sections.map((s) => (
+            <section
+              key={s.letter}
+              id={`alpha-${s.letter}`}
+              className="wiki-alpha-section"
+            >
+              <h2 className="wiki-alpha-letter">{s.letter}</h2>
+              <ul className="wiki-grid">
+                {s.entries.map((e) => (
+                  <li key={`${e.kind}:${e.id}`}>
+                    <EntryCard projectId={projectId} entry={e} />
+                  </li>
+                ))}
+              </ul>
             </section>
           ))}
+        </div>
+      )}
 
       {addOpen && (
         <div

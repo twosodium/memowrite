@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, Navigate, useOutletContext, useParams } from "react-router-dom";
+import {
+  Link,
+  Navigate,
+  useNavigate,
+  useOutletContext,
+  useParams,
+} from "react-router-dom";
 import { api } from "../api";
 import type { ProjectOutletContext } from "../components/ProjectLayout";
 import { WikiImage } from "../components/WikiImage";
@@ -11,7 +17,6 @@ import { entryMatchesWikiQuery } from "../wikiQuery";
 import {
   WIKI_KINDS,
   entriesForKind,
-  kindLabel,
   kindPlural,
   type WikiBundle,
   type WikiEntry,
@@ -56,6 +61,7 @@ export function groupEntriesAlphabetically(
 /** Wikipedia-style A–Z index for one wiki kind. */
 export function WikiKindIndexPage() {
   const { projectId = "", kind: kindParam = "" } = useParams();
+  const navigate = useNavigate();
   const {
     wikiQuery,
     setWikiQuery,
@@ -106,6 +112,15 @@ export function WikiKindIndexPage() {
 
   return (
     <div className="page wiki-kind-index">
+      <button
+        type="button"
+        className="back-btn"
+        onClick={() => navigate(-1)}
+        aria-label="Go back"
+        title="Go back"
+      >
+        ←
+      </button>
       <nav className="crumbs">
         <Link to="/">Projects</Link>
         <span>/</span>
@@ -180,9 +195,15 @@ export function WikiKindIndexPage() {
                         <div>
                           <strong>{e.name}</strong>
                           <div className="tag-row">
-                            <span className="muted small">
-                              {kindLabel(e.kind)}
-                            </span>
+                            {(e.categories || []).length > 0 ? (
+                              (e.categories || []).map((c) => (
+                                <span key={c} className="tag small">
+                                  {c}
+                                </span>
+                              ))
+                            ) : (
+                              <span className="muted small">Uncategorized</span>
+                            )}
                           </div>
                         </div>
                       </Link>

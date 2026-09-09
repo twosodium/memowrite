@@ -203,11 +203,17 @@ pub struct WikiEntry {
     pub appearance_and_character: String,
     #[serde(default, alias = "character_history")]
     pub history: String,
+    /// Unified Markdown profile body (supersedes appearance_and_character + history).
+    #[serde(default)]
+    pub body: String,
     #[serde(default)]
     pub trivia: String,
     /// Legacy JSON key: tags
     #[serde(default, alias = "tags")]
     pub categories: Vec<String>,
+    /// Categories referenced as a "see:" cross-link, not membership.
+    #[serde(default)]
+    pub see_categories: Vec<String>,
     pub images: Vec<String>,
     pub profile_image: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

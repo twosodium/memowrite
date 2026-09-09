@@ -649,8 +649,10 @@ pub fn create_wiki_entry(
         description: String::new(),
         appearance_and_character: String::new(),
         history: String::new(),
+        body: String::new(),
         trivia: String::new(),
         categories: Vec::new(),
+        see_categories: Vec::new(),
         images: Vec::new(),
         profile_image: None,
         born: None,
@@ -859,6 +861,20 @@ pub fn autodiscover(root: &Path, project_id: &str) -> Result<Vec<AutodiscoverRes
     let mut searchable: Vec<(WikiKind, String, String, String)> = Vec::new();
     let mut push_entry = |kind: WikiKind, e: &WikiEntry| {
         searchable.push((kind.clone(), e.id.clone(), e.name.clone(), e.name.clone()));
+        // Characters also match on just the first word of their name
+        // (e.g. "Aragorn" for "Aragorn son of Arathorn").
+        if kind == WikiKind::Character {
+            if let Some(first) = e.name.split_whitespace().next() {
+                if !first.eq_ignore_ascii_case(e.name.trim()) {
+                    searchable.push((
+                        kind.clone(),
+                        e.id.clone(),
+                        first.to_string(),
+                        e.name.clone(),
+                    ));
+                }
+            }
+        }
         if matches!(
             kind,
             WikiKind::Character
